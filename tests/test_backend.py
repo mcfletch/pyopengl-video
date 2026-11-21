@@ -1,10 +1,18 @@
 """The backend record: what it says it can do, and what discovery narrows that to."""
 import pytest
+from OpenGL import GL
 
 from pyopengl_video import decoder as decoder_module
 from pyopengl_video import decoders, encoders, open_decoder, open_encoder
 from pyopengl_video import encoder as encoder_module
-from pyopengl_video.backend import Backend, available, describe
+from pyopengl_video.backend import (
+    ES_REASON,
+    Backend,
+    available,
+    context_is_es,
+    describe,
+    explanations,
+)
 from pyopengl_video.decoder import DecoderUnavailable
 from pyopengl_video.encoder import EncoderUnavailable
 
@@ -106,3 +114,35 @@ class TestOpening:
     def test_a_size_past_the_codecs_limit_is_refused(self):
         with pytest.raises(EncoderUnavailable, match='3840x2160'):
             open_encoder(3840, 2160, codec='hevc')
+
+
+class TestAnOpenGLESContext:
+    """The conversion pass is GLSL 330 core. A desktop-versioned shader in an ES
+    context is not refused by every driver: radeonsi accepts it and crashes in the link."""
+
+    def test_no_backend_is_available(self, monkeypatch):
+        monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: True)
+        assert list(available([backend()])) == []
+
+    def test_the_reason_is_given(self, monkeypatch):
+        monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: True)
+        assert explanations([backend()]) == [ES_REASON]
+
+    def test_a_desktop_context_is_left_alone(self, monkeypatch):
+        monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: False)
+        made = backend()
+        assert list(available([made])) == [made]
+
+    def test_the_version_string_decides(self, monkeypatch):
+        monkeypatch.setattr(GL, 'glGetString', lambda _name: b'OpenGL ES 3.2 Mesa 25.2')
+        assert context_is_es()
+        monkeypatch.setattr(GL, 'glGetString', lambda _name: b'4.6 (Core Profile) Mesa 25.2')
+        assert not context_is_es()
+
+    def test_no_context_is_not_es(self, monkeypatch):
+
+        def no_context(_name):
+            raise RuntimeError('no context')
+
+        monkeypatch.setattr(GL, 'glGetString', no_context)
+        assert not context_is_es()

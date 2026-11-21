@@ -105,8 +105,11 @@ def available(backends: Iterable[Backend[T]]) -> Iterator[Backend[T]]:
     """Yield the backends whose hardware and driver are present.
 
     Each record carries the codecs the hardware here offers, where the backend
-    can ask it.
+    can ask it. None is present for an OpenGL ES context, whose drivers do not
+    take the conversion pass's desktop GLSL.
     """
+    if context_is_es():
+        return
     for backend in backends:
         if not backend.probe():
             continue
@@ -129,6 +132,8 @@ def explanations(backends: Iterable[Backend[Any]]) -> list[str]:
     nothing to say contributes nothing. An explanation that raises is dropped,
     so the error it would have decorated is still the one the caller gets.
     """
+    if context_is_es():
+        return [ES_REASON]
     found = []
     for backend in backends:
         if backend.explain is None:
@@ -153,6 +158,28 @@ def with_reasons(message: str, backends: Iterable[Backend[Any]],
     if only is not None:
         reasons = [line for line in reasons if line.startswith(f'{only}:')]
     return '\n'.join([message, *(f'  {line}' for line in reasons)])
+
+
+#: Why no backend is offered where the current context is OpenGL ES.
+ES_REASON = ('OpenGL ES: the conversion pass is GLSL 330 core, which an OpenGL ES '
+             'driver does not take')
+
+
+def context_is_es() -> bool:
+    """Whether the context current on this thread is an OpenGL ES one.
+
+    An ES context names itself in ``GL_VERSION``. False where no context is
+    current or the version cannot be read.
+    """
+    try:
+        from OpenGL import GL  # noqa: PLC0415 - OpenGL.GL needs the platform library
+
+        version = GL.glGetString(GL.GL_VERSION)
+    except Exception as error:  # noqa: BLE001 - a probe answers, it does not raise
+        log.debug('GL_VERSION could not be read: %s', error)
+        return False
+    text = version.decode('ascii', 'replace') if isinstance(version, bytes) else str(version or '')
+    return text.startswith('OpenGL ES')
 
 
 def context_kind() -> str | None:
