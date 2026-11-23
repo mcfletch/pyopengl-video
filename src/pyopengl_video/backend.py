@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Generic, TypeVar
 
@@ -105,8 +106,8 @@ def available(backends: Iterable[Backend[T]]) -> Iterator[Backend[T]]:
     """Yield the backends whose hardware and driver are present.
 
     Each record carries the codecs the hardware here offers, where the backend
-    can ask it. None is present for an OpenGL ES context, whose drivers do not
-    take the conversion pass's desktop GLSL.
+    can ask it. None is present for an OpenGL ES context, because the
+    conversion pass is desktop GLSL.
     """
     if context_is_es():
         return
@@ -161,25 +162,78 @@ def with_reasons(message: str, backends: Iterable[Backend[Any]],
 
 
 #: Why no backend is offered where the current context is OpenGL ES.
-ES_REASON = ('OpenGL ES: the conversion pass is GLSL 330 core, which an OpenGL ES '
-             'driver does not take')
+ES_REASON = ('OpenGL ES: the conversion pass is GLSL 330 core. Some ES drivers '
+             'refuse that version, and radeonsi accepts it and crashes linking it')
+
+#: The EGL attribute naming the API a context was created for, and the value
+#: it takes for an OpenGL ES context.
+_EGL_CONTEXT_CLIENT_TYPE = 0x3097
+_EGL_OPENGL_ES_API = 0x30A0
+
+#: ``GL_VERSION``, the same in every API.
+_GL_VERSION = 0x1F02
 
 
 def context_is_es() -> bool:
     """Whether the context current on this thread is an OpenGL ES one.
 
-    An ES context names itself in ``GL_VERSION``. False where no context is
-    current or the version cannot be read.
+    An EGL context says which API it was created for. Any other context is
+    asked for ``GL_VERSION``, which an ES context starts with ``OpenGL ES``,
+    through a binding the process has already loaded: ``OpenGL.GL`` is never
+    imported to ask, because an ES process has no desktop library to load. False
+    where no context is current, no binding is loaded or the version cannot
+    be read.
     """
+    found = _egl_context_is_es()
+    if found is not None:
+        return found
     try:
-        from OpenGL import GL  # noqa: PLC0415 - OpenGL.GL needs the platform library
-
-        version = GL.glGetString(GL.GL_VERSION)
+        version = _loaded_version()
     except Exception as error:  # noqa: BLE001 - a probe answers, it does not raise
         log.debug('GL_VERSION could not be read: %s', error)
         return False
     text = version.decode('ascii', 'replace') if isinstance(version, bytes) else str(version or '')
     return text.startswith('OpenGL ES')
+
+
+def _egl_context_is_es() -> bool | None:
+    """Whether the current EGL context was created for OpenGL ES; None where it cannot say."""
+    try:
+        from OpenGL import EGL  # noqa: PLC0415 - OpenGL.EGL needs an EGL library
+
+        context = EGL.eglGetCurrentContext()
+        if not context:
+            return None
+        client = EGL.EGLint()
+        if not EGL.eglQueryContext(EGL.eglGetCurrentDisplay(), context,
+                                   _EGL_CONTEXT_CLIENT_TYPE, client):
+            return None
+    except Exception as error:  # noqa: BLE001 - a probe answers, it does not raise
+        log.debug('EGL could not say which API the context is: %s', error)
+        return None
+    return client.value == _EGL_OPENGL_ES_API
+
+
+def _loaded_version() -> bytes | str | None:
+    """``GL_VERSION`` read through an OpenGL binding the process has loaded, or None.
+
+    The binding of the API the context was named for, where ``OpenGL.dispatch``
+    knows it, and otherwise the first of ``OpenGL.GL``, ``OpenGL.GLES3`` and
+    ``OpenGL.GLES2`` that is in ``sys.modules``.
+    """
+    from OpenGL import dispatch  # noqa: PLC0415 - the binding PyOpenGL chose at run time
+
+    named = getattr(dispatch, 'context_api', lambda: None)()
+    names = ['GL', 'GLES3', 'GLES2']
+    if named in names:
+        names.remove(named)
+        names.insert(0, named)
+    for name in names:
+        binding = sys.modules.get(f'OpenGL.{name}')
+        if binding is not None and hasattr(binding, 'glGetString'):
+            version: bytes | str | None = binding.glGetString(_GL_VERSION)
+            return version
+    return None
 
 
 def context_kind() -> str | None:

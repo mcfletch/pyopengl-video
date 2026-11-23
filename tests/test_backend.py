@@ -1,6 +1,12 @@
 """The backend record: what it says it can do, and what discovery narrows that to."""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import types
+
 import pytest
-from OpenGL import GL
 
 from pyopengl_video import decoder as decoder_module
 from pyopengl_video import decoders, encoders, open_decoder, open_encoder
@@ -117,8 +123,8 @@ class TestOpening:
 
 
 class TestAnOpenGLESContext:
-    """The conversion pass is GLSL 330 core. A desktop-versioned shader in an ES
-    context is not refused by every driver: radeonsi accepts it and crashes in the link."""
+    """The conversion pass is GLSL 330 core. Some ES drivers refuse that version.
+    radeonsi accepts it in an ES context and crashes in the link."""
 
     def test_no_backend_is_available(self, monkeypatch):
         monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: True)
@@ -128,21 +134,166 @@ class TestAnOpenGLESContext:
         monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: True)
         assert explanations([backend()]) == [ES_REASON]
 
+    def test_the_reason_says_what_each_driver_does(self):
+        assert 'radeonsi accepts it and crashes' in ES_REASON
+        assert 'refuse' in ES_REASON
+
     def test_a_desktop_context_is_left_alone(self, monkeypatch):
         monkeypatch.setattr('pyopengl_video.backend.context_is_es', lambda: False)
         made = backend()
         assert list(available([made])) == [made]
 
-    def test_the_version_string_decides(self, monkeypatch):
-        monkeypatch.setattr(GL, 'glGetString', lambda _name: b'OpenGL ES 3.2 Mesa 25.2')
+
+def binding(version):
+    """A stand-in for an OpenGL binding module whose ``glGetString`` answers `version`."""
+    made = types.ModuleType('binding')
+
+    def glGetString(name):
+        assert name == 0x1F02
+        if isinstance(version, Exception):
+            raise version
+        return version
+
+    made.glGetString = glGetString
+    return made
+
+
+@pytest.fixture
+def loaded(monkeypatch):
+    """Replace the OpenGL bindings the process has loaded, and ask no EGL context.
+
+    Returns ``load(**modules)`` naming ``GL``, ``GLES2`` or ``GLES3`` modules;
+    any it does not name is absent from ``sys.modules``.
+    """
+    monkeypatch.setattr('pyopengl_video.backend._egl_context_is_es', lambda: None)
+
+    def load(**modules):
+        for name in ('GL', 'GLES2', 'GLES3'):
+            if name in modules:
+                monkeypatch.setitem(sys.modules, f'OpenGL.{name}', modules[name])
+            else:
+                monkeypatch.delitem(sys.modules, f'OpenGL.{name}', raising=False)
+
+    return load
+
+
+class TestReadingTheVersion:
+    def test_the_version_string_decides(self, loaded):
+        loaded(GL=binding(b'OpenGL ES 3.2 Mesa 25.2'))
         assert context_is_es()
-        monkeypatch.setattr(GL, 'glGetString', lambda _name: b'4.6 (Core Profile) Mesa 25.2')
+        loaded(GL=binding(b'4.6 (Core Profile) Mesa 25.2'))
         assert not context_is_es()
 
-    def test_no_context_is_not_es(self, monkeypatch):
+    def test_an_es_binding_alone_is_asked(self, loaded):
+        loaded(GLES2=binding(b'OpenGL ES 3.0 Mesa 25.2'))
+        assert context_is_es()
 
-        def no_context(_name):
-            raise RuntimeError('no context')
+    def test_the_binding_is_found_without_importing_desktop_gl(self, loaded, monkeypatch):
+        loaded(GLES3=binding(b'OpenGL ES 3.1 ANGLE'))
+        refused = []
 
-        monkeypatch.setattr(GL, 'glGetString', no_context)
+        class Refuse:
+            def find_spec(self, name, *_):
+                if name == 'OpenGL.GL' or name.startswith('OpenGL.GL.'):
+                    refused.append(name)
+                    raise ImportError(name)
+
+        monkeypatch.setattr(sys, 'meta_path', [Refuse(), *sys.meta_path])
+        assert context_is_es()
+        assert refused == []
+
+    def test_the_binding_the_context_was_named_for_is_asked(self, loaded, monkeypatch):
+        loaded(GL=binding(b'4.6 (Core Profile) Mesa 25.2'),
+               GLES2=binding(b'OpenGL ES 3.2 Mesa 25.2'))
+        monkeypatch.setattr('OpenGL.dispatch.context_api', lambda *_: 'GLES2')
+        assert context_is_es()
+        monkeypatch.setattr('OpenGL.dispatch.context_api', lambda *_: 'GL')
         assert not context_is_es()
+
+    def test_no_binding_loaded_is_not_es(self, loaded):
+        loaded()
+        assert not context_is_es()
+
+    def test_no_context_is_not_es(self, loaded):
+        loaded(GL=binding(RuntimeError('no context')))
+        assert not context_is_es()
+
+    def test_an_empty_answer_is_not_es(self, loaded):
+        loaded(GL=binding(None))
+        assert not context_is_es()
+
+    def test_an_egl_context_names_its_api_before_the_version_is_read(self, loaded, monkeypatch):
+        loaded(GL=binding(RuntimeError('the version must not be read')))
+        monkeypatch.setattr('pyopengl_video.backend._egl_context_is_es', lambda: True)
+        assert context_is_es()
+        monkeypatch.setattr('pyopengl_video.backend._egl_context_is_es', lambda: False)
+        assert not context_is_es()
+
+
+#: Makes a surfaceless EGL context of the API named in ``argv[1]``, current, then
+#: reports what ``context_is_es`` says and what the process has loaded. The
+#: finder refuses the desktop tables, as an ES-only host has none.
+ASKS_A_REAL_CONTEXT = textwrap.dedent("""
+    import json, sys
+    import importlib.abc
+
+    SHARED = ('OpenGL.raw.GL', 'OpenGL.raw.GL._types', 'OpenGL.raw.GL._lookupint')
+
+    class NoDesktop(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name in SHARED:
+                return None
+            if name.startswith(('OpenGL.GL.', 'OpenGL.raw.GL.')) or name in ('OpenGL.GL', 'OpenGL.raw.GL'):
+                raise ImportError('no desktop OpenGL here: ' + name)
+
+    sys.meta_path.insert(0, NoDesktop())
+    from OpenGL import EGL, GLES3
+    from pyopengl_video.backend import context_is_es
+
+    es = sys.argv[1] == 'es'
+    display = EGL.eglGetDisplay(EGL.EGL_DEFAULT_DISPLAY)
+    EGL.eglInitialize(display, EGL.EGLint(), EGL.EGLint())
+    EGL.eglBindAPI(EGL.EGL_OPENGL_ES_API if es else EGL.EGL_OPENGL_API)
+    config = (EGL.EGLConfig * 1)()
+    EGL.eglChooseConfig(
+        display,
+        (EGL.EGLint * 3)(EGL.EGL_RENDERABLE_TYPE,
+                         EGL.EGL_OPENGL_ES3_BIT if es else EGL.EGL_OPENGL_BIT, EGL.EGL_NONE),
+        config, 1, EGL.EGLint())
+    wanted = [EGL.EGL_CONTEXT_CLIENT_VERSION, 3, EGL.EGL_NONE] if es else [EGL.EGL_NONE]
+    context = EGL.eglCreateContext(display, config[0], EGL.EGL_NO_CONTEXT,
+                                   (EGL.EGLint * len(wanted))(*wanted))
+    if not EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, context):
+        sys.exit(77)
+    print(json.dumps({'es': context_is_es(),
+                      'desktop_loaded': sorted(n for n in sys.modules
+                                               if n == 'OpenGL.GL' or n.startswith('OpenGL.GL.'))}))
+""")
+
+
+#: The child's exit status where this machine will not make the context.
+NO_CONTEXT = 77
+
+
+def ask_in_a_context(kind):
+    environment = dict(os.environ, PYOPENGL_PLATFORM='egl', EGL_PLATFORM='surfaceless',
+                       LIBGL_ALWAYS_SOFTWARE='1')
+    environment.pop('DISPLAY', None)
+    environment.pop('WAYLAND_DISPLAY', None)
+    done = subprocess.run([sys.executable, '-c', ASKS_A_REAL_CONTEXT, kind],
+                          capture_output=True, text=True, env=environment, timeout=120,
+                          check=False)
+    assert done.returncode in (0, NO_CONTEXT), done.stderr[-3000:]
+    if done.returncode == NO_CONTEXT:
+        pytest.skip(f'no surfaceless EGL {kind} context here')
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+class TestAnEglContext:
+    def test_an_es_context_is_es_and_loads_no_desktop_gl(self):
+        found = ask_in_a_context('es')
+        assert found['es']
+        assert found['desktop_loaded'] == []
+
+    def test_a_desktop_context_is_not_es(self):
+        assert not ask_in_a_context('gl')['es']

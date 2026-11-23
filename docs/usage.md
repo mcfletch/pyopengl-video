@@ -92,8 +92,11 @@ encoder = open_encoder(3840, 2160, codec='hevc', fps=60)
 | `vpl` | H.264, HEVC, AV1, VP9 | not asked at discovery. The runtime refuses a codec the part lacks when the encoder is built. |
 
 With an OpenGL ES context current, `encoders()` and `decoders()` list no backend and
-the explanation says why: the conversion pass is GLSL 330 core, and an ES driver does
-not take that version.
+the explanation says why: the conversion pass is GLSL 330 core. Some ES drivers refuse
+that version, and radeonsi accepts it and crashes linking it. An EGL context says which
+API it was created for. For any other context the version string is read through the
+OpenGL binding the process has loaded (`OpenGL.GL`, `OpenGL.GLES3` or `OpenGL.GLES2`),
+and none is imported to ask.
 
 A codec nothing here encodes raises `EncoderUnavailable`, listing each
 backend's codecs. `encoder.codec` is the name of the codec being produced.
