@@ -101,6 +101,11 @@ class ForeignTextureEncoder(Encoder):
         pass
 
 
+def test_every_encoder_says_how_many_inputs_to_cycle_through():
+    """A recorder asks any encoder for input_slots inputs, whatever its backend."""
+    assert ForeignTextureEncoder().input_slots == 1
+
+
 @pytest.mark.usefixtures('gl_context')
 def test_the_default_new_input_makes_a_texture_and_a_framebuffer():
     """A backend that accepts a foreign texture gets this for free."""
