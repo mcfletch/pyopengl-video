@@ -128,6 +128,10 @@ class Encoder(ABC):
     #: :meth:`new_input` is the only way to get an input. Windows backends read a
     #: Direct3D resource, which has to exist before OpenGL can name it.
     allocates_inputs: bool = False
+    #: how many inputs to make with :meth:`new_input` and cycle through: an
+    #: encoder still reading one picture refuses a new one in the same texture.
+    #: Backends that hold pictures in flight set it as they open.
+    input_slots: int = 1
 
     def new_input(self) -> InputHandle:
         """A texture this encoder reads, with a framebuffer that fills it.
