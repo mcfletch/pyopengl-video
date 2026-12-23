@@ -64,6 +64,44 @@ def probe() -> bool:
     return True
 
 
+#: Why the encoder is not offered to a context on another vendor's GPU.
+CONTEXT_NOT_INTEL = (
+    'the current OpenGL context does not render on an Intel GPU, so the Intel '
+    'encoder could not read its textures')
+
+
+def _context_elsewhere() -> bool:
+    """Whether the current context is known to render on a GPU that is not Intel's.
+
+    False where no context is current, or where the driver does not say which
+    GPU it is on; an adapter can be named to the encoder in that case.
+    """
+    if context_kind() is None:
+        return False
+    from pyopengl_video.windows import interop  # noqa: PLC0415 - imports the Windows OpenGL bindings
+
+    adapter = interop.adapter_for_context() if interop.available() else None
+    return adapter is not None and adapter.vendor != 'Intel'
+
+
+def encoder_probe() -> bool:
+    """Can the Intel encoder here read the current context's textures?"""
+    try:
+        return probe() and not _context_elsewhere()
+    except Exception as error:  # noqa: BLE001 - a probe answers, it does not raise
+        log.debug('the oneVPL encoder could not answer for this machine: %s', error)
+        return False
+
+
+def encoder_explain() -> str:
+    """Why the encoder is not offered here, in a sentence a caller can act on."""
+    try:
+        return CONTEXT_NOT_INTEL if probe() and _context_elsewhere() else ''
+    except Exception as error:  # noqa: BLE001 - explaining must not itself fail
+        log.debug('the oneVPL encoder could not say why it declined: %s', error)
+        return ''
+
+
 #: What each codec decodes up to, as the largest frame. The runtime refuses a
 #: size the part does not reach when the first picture arrives.
 DECODER_SIZES = {'h264': H264_MAX_SIZE, 'hevc': MAX_SIZE, 'vp9': MAX_SIZE, 'av1': MAX_SIZE}
@@ -189,8 +227,9 @@ BACKEND = Backend(
     max_size=MAX_SIZE,
     sizes={'h264': H264_MAX_SIZE},
     zero_copy=True,
-    probe=probe,
+    probe=encoder_probe,
     factory=_build,
+    explain=encoder_explain,
 )
 
 

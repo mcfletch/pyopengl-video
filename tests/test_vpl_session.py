@@ -12,6 +12,7 @@ import warnings
 
 import pytest
 
+from pyopengl_video import vpl
 from pyopengl_video.encoder import EncoderError
 from pyopengl_video.vpl import api
 from pyopengl_video.vpl import encoder as vpl_encoder
@@ -367,3 +368,26 @@ class TestADirect3DTexture:
         device = d3d11.Device.__new__(d3d11.Device)
         with pytest.raises(interop.InteropError, match='picture'):
             device.create_texture(*size)
+
+
+class TestDiscovery:
+    """Whether the encoder is offered, for the context that is current."""
+
+    @pytest.fixture(autouse=True)
+    def windows(self, machine, monkeypatch):  # noqa: ARG002 - requested so the stand-ins are in place
+        monkeypatch.setattr(vpl, 'SUPPORTED_PLATFORM', True)
+        monkeypatch.setattr(vpl.ctypes, 'CDLL', lambda _name: None)
+        monkeypatch.setattr(vpl, 'context_kind', lambda: 'other')
+
+    def test_it_is_offered_to_a_context_on_an_intel_gpu(self):
+        assert vpl.BACKEND.probe()
+
+    def test_it_is_not_offered_to_a_context_on_another_gpu(self, machine):
+        machine.context_adapter = vpl_runtime.NVIDIA
+        assert not vpl.BACKEND.probe()
+        assert vpl.BACKEND.explain() == vpl.CONTEXT_NOT_INTEL
+
+    def test_it_is_offered_where_the_driver_does_not_name_the_gpu(self, machine):
+        """An adapter can be named to the encoder then."""
+        machine.context_adapter = None
+        assert vpl.BACKEND.probe()
