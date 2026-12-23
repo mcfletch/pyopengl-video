@@ -41,6 +41,11 @@ texture = player.frame_at(seconds)       # right way up, sRGB
 ```
 
 `examples/play_movie.py` plays a file in a window.
+
+Encoding and playback need a desktop OpenGL context: the conversion pass is GLSL
+330. In an OpenGL ES context `encoders()` and `decoders()` are empty and
+`movie.player()` raises `DecoderUnavailable`. `Movie.open` reads a movie in any
+process, and imports no OpenGL package.
 [docs/playback.md](docs/playback.md) covers the player, the decoders and what
 they decode. H.264, HEVC, AV1 and VP9 decode at 8 and 10 bits on AMD under
 Linux through VA-API and on NVIDIA under Linux through NVDEC. NVDEC decodes

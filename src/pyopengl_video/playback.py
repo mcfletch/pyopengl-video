@@ -22,6 +22,10 @@ The decisions are in :class:`Timeline` and :class:`Player`, which take their
 decoder, converter and texture factory as arguments and hold no GL of their
 own; :meth:`Movie.player` supplies the real ones.
 
+Opening a movie imports no OpenGL package. A player needs a desktop OpenGL
+context: in an OpenGL ES one :meth:`Movie.player` raises
+:class:`~pyopengl_video.decoder.DecoderUnavailable` giving the reason.
+
 A container states a picture size, and a stream has one. :attr:`Movie.size`
 is what the container states, which nothing holds it to. The player's
 textures are the size of the pictures the decoder returns, each one, so a
@@ -42,7 +46,6 @@ from typing import Any, BinaryIO, Protocol
 from pyopengl_video import codecs, inputs, ivf, open_decoder
 from pyopengl_video.annexb import AnnexBReader
 from pyopengl_video.container import ContainerError
-from pyopengl_video.convert import NV12Converter, create_output_texture, generate_mipmaps
 from pyopengl_video.decoder import (
     DecodedFrame,
     Decoder,
@@ -72,6 +75,25 @@ OTHER_CONTAINERS = (
     (b'\x1a\x45\xdf\xa3', 'a Matroska or WebM file'),
     (b'OggS', 'an Ogg file'),
 )
+
+
+# The conversion pass imports OpenGL.GL, which a process that only reads movies,
+# or runs OpenGL ES, has no use for: convert is imported where a player needs it.
+
+def _new_converter() -> Converter:
+    """An :class:`~pyopengl_video.convert.NV12Converter` for the current context."""
+    from pyopengl_video.convert import NV12Converter  # noqa: PLC0415 - imports OpenGL.GL
+    return NV12Converter()
+
+
+def _create_output_texture(width: int, height: int, levels: int) -> int:
+    from pyopengl_video.convert import create_output_texture  # noqa: PLC0415 - imports OpenGL.GL
+    return create_output_texture(width, height, levels)
+
+
+def _generate_mipmaps(texture: int) -> None:
+    from pyopengl_video.convert import generate_mipmaps  # noqa: PLC0415 - imports OpenGL.GL
+    generate_mipmaps(texture)
 
 
 class VideoSource(Protocol):
@@ -288,7 +310,7 @@ class Movie:
             decoder = open_decoder(self.codec, headers=self.headers, size=None,
                                    backend=backend, **options)
         try:
-            converter = NV12Converter()
+            converter = _new_converter()
         except BaseException:
             decoder.close()
             raise
@@ -498,7 +520,7 @@ class Player:
                 self._free.append(texture)
                 raise
         if self.mipmaps:
-            generate_mipmaps(texture)
+            _generate_mipmaps(texture)
         self._ready.append(_Ready(rank, texture, size))
         self._ready.sort(key=lambda entry: entry.rank)
 
@@ -531,7 +553,7 @@ class Player:
 
     def _output_texture(self, width: int, height: int) -> int:
         levels = max(width, height).bit_length() if self.mipmaps else 1
-        return create_output_texture(width, height, levels)
+        return _create_output_texture(width, height, levels)
 
     def close(self) -> None:
         """Close the converter and the decoder and delete the output textures.

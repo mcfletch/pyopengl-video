@@ -8,6 +8,9 @@ real movie on the hardware decoder.
 import gc
 import json
 import struct
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -507,7 +510,7 @@ class TestOpeningTheDecoder:
             return FakeDecoder()
 
         monkeypatch.setattr(playback, 'open_decoder', open_decoder)
-        monkeypatch.setattr(playback, 'NV12Converter', FakeConverter)
+        monkeypatch.setattr(playback, '_new_converter', FakeConverter)
         return asked
 
     @pytest.mark.parametrize('stated', [(0, 0), (0, 48), (64, 0)])
@@ -530,7 +533,7 @@ class TestOpeningTheDecoder:
             return FakeDecoder()
 
         monkeypatch.setattr(playback, 'open_decoder', open_decoder)
-        monkeypatch.setattr(playback, 'NV12Converter', FakeConverter)
+        monkeypatch.setattr(playback, '_new_converter', FakeConverter)
         Movie(FakeSource(ibbp(1), [0]), size=(65535, 65535)).player().close()
         assert asked == [(65535, 65535), None]
 
@@ -657,3 +660,26 @@ class TestPlayingOnTheGPU:
                     assert difference < 4.0, (index, difference)
             finally:
                 playing.close()
+
+
+# ------------------------------------------------------------------ OpenGL ES
+
+
+def test_a_movie_opens_in_a_process_with_no_desktop_opengl():
+    """The conversion pass imports ``OpenGL.GL``; reading a movie does not."""
+    program = textwrap.dedent(f'''
+        import sys
+
+        class Refuse:
+            def find_spec(self, name, path=None, target=None):
+                if name == 'OpenGL.GL' or name.startswith('OpenGL.GL.'):
+                    raise ImportError('desktop OpenGL was imported: %s' % name)
+
+        sys.meta_path.insert(0, Refuse())
+        from pyopengl_video.playback import Movie
+
+        with Movie.open({str(DATA / 'high_bpyramid.mp4')!r}) as movie:
+            assert movie.frames > 0
+    ''')
+    done = subprocess.run([sys.executable, '-c', program], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
